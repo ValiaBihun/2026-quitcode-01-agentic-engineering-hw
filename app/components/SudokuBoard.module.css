@@ -6,3 +6,9 @@
   border-radius: var(--p-radius-sm);
   overflow: hidden;
 }
+
+/* Row and gridcell wrappers exist for the accessibility tree only; they
+   must not become grid items themselves. */
+.contents {
+  display: contents;
+}

@@ -63,39 +63,45 @@ export function SudokuBoard({
       role="grid"
       aria-label={`Sudoku board, ${size} by ${size}`}
     >
-      {values.map((rowValues, row) =>
-        rowValues.map((value, col) => {
-          const isSelected =
-            selectedCell?.row === row && selectedCell?.col === col;
-          const isHighlighted =
-            !isSelected &&
-            selectedCell !== null &&
-            (selectedCell.row === row ||
-              selectedCell.col === col ||
-              (Math.floor(selectedCell.row / boxRows) === Math.floor(row / boxRows) &&
-                Math.floor(selectedCell.col / boxCols) === Math.floor(col / boxCols)));
+      {/* role="grid" needs row and gridcell children so a screen reader can
+          announce position and move by row. The wrappers use display:
+          contents, so the cells stay direct items of the CSS grid. */}
+      {values.map((rowValues, row) => (
+        <div key={row} role="row" className={styles.contents}>
+          {rowValues.map((value, col) => {
+            const isSelected =
+              selectedCell?.row === row && selectedCell?.col === col;
+            const isHighlighted =
+              !isSelected &&
+              selectedCell !== null &&
+              (selectedCell.row === row ||
+                selectedCell.col === col ||
+                (Math.floor(selectedCell.row / boxRows) === Math.floor(row / boxRows) &&
+                  Math.floor(selectedCell.col / boxCols) === Math.floor(col / boxCols)));
 
-          return (
-            <SudokuCell
-              key={`${row}-${col}`}
-              spec={spec}
-              row={row}
-              col={col}
-              value={value}
-              notes={notes[row][col]}
-              isGiven={givensMask[row][col]}
-              isConflicting={conflicts[row][col]}
-              isSelected={isSelected}
-              isHighlighted={isHighlighted}
-              disabled={disabled}
-              onSelect={onCellSelect}
-              onDigit={onCellDigit}
-              onClear={onCellClear}
-              onNavigate={handleNavigate}
-            />
-          );
-        }),
-      )}
+            return (
+              <div key={col} role="gridcell" className={styles.contents}>
+                <SudokuCell
+                  spec={spec}
+                  row={row}
+                  col={col}
+                  value={value}
+                  notes={notes[row][col]}
+                  isGiven={givensMask[row][col]}
+                  isConflicting={conflicts[row][col]}
+                  isSelected={isSelected}
+                  isHighlighted={isHighlighted}
+                  disabled={disabled}
+                  onSelect={onCellSelect}
+                  onDigit={onCellDigit}
+                  onClear={onCellClear}
+                  onNavigate={handleNavigate}
+                />
+              </div>
+            );
+          })}
+        </div>
+      ))}
     </div>
   );
 }
