@@ -14,7 +14,24 @@ export type SavedGame = {
   phase: Phase;
 };
 
-const STORAGE_KEY = "sudoku-save-v1";
+export const STORAGE_KEY = "sudoku-save-v1";
+
+// Which tab plays the game. Written separately from the save because a tab
+// taking a game over often saves exactly the same JSON the other tab wrote
+// last (same board, same time), and localStorage fires no "storage" event
+// for an unchanged value, so the other tab would never find out. The owner
+// value carries a timestamp and a counter, so every claim is a new value.
+export const OWNER_KEY = "sudoku-owner-v1";
+
+let claimCounter = 0;
+
+export function claimGame(tabId: string): void {
+  try {
+    localStorage.setItem(OWNER_KEY, `${tabId}:${Date.now()}:${claimCounter++}`);
+  } catch {
+    // Same as saveGame: without storage there is no other tab to tell.
+  }
+}
 
 function isGridWithSize(value: unknown, size: number): value is unknown[][] {
   return (

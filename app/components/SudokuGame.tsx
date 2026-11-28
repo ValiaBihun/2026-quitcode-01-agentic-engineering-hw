@@ -22,11 +22,19 @@ import { GameStatus } from "./GameStatus";
 import { GameTimer } from "./GameTimer";
 import { NumberPad } from "./NumberPad";
 import { ConfirmNewGameModal } from "./ConfirmNewGameModal";
-import { loadSavedGame, saveGame } from "@/lib/storage";
+import {
+  claimGame,
+  loadSavedGame,
+  OWNER_KEY,
+  parseSavedGame,
+  saveGame,
+  STORAGE_KEY,
+} from "@/lib/storage";
 import {
   gameReducer,
   INITIAL_GAME_STATE,
   needsNewGameConfirmation,
+  type GameAction,
 } from "@/lib/gameReducer";
 import styles from "./SudokuGame.module.css";
 
@@ -43,6 +51,58 @@ export function SudokuGame() {
   const [difficultySelectResetToken, setDifficultySelectResetToken] = useState(0);
   const pauseButtonRef = useRef<HTMLElement>(null);
 
+  // Two tabs share one save in localStorage. Without coordination each tab
+  // ran its own timer and overwrote the other's save every second, so moves
+  // made in one tab were lost when the other one ticked. Now one tab owns
+  // the game: the one opened or acted in last. It announces that through
+  // OWNER_KEY; every other tab becomes a follower that mirrors the save
+  // read-only (paused, never writing) until the player acts there. The ref
+  // is what effects and handlers read; the state only drives the notice.
+  const tabIdRef = useRef("");
+  const followingOtherTabRef = useRef(false);
+  const [followingOtherTab, setFollowingOtherTab] = useState(false);
+
+  // Every dispatch that comes from the player goes through here: acting in
+  // this tab takes the game over from any other tab.
+  function act(action: GameAction) {
+    followingOtherTabRef.current = false;
+    setFollowingOtherTab(false);
+    claimGame(tabIdRef.current);
+    dispatch(action);
+  }
+
+  // The "storage" event fires only in the *other* tabs of the origin, never
+  // in the one that wrote.
+  useEffect(() => {
+    function follow(raw: string | null) {
+      const game = parseSavedGame(raw);
+      if (!game) return;
+      dispatch({ type: "SYNC_FROM_OTHER_TAB", game });
+      setHint(null);
+      // The other tab may have switched to a smaller grid.
+      const size = game.solution.length;
+      setSelectedCell((cell) =>
+        cell && cell.row < size && cell.col < size ? cell : null,
+      );
+    }
+
+    function onStorage(event: StorageEvent) {
+      if (event.key === OWNER_KEY) {
+        // Another tab took the game over: stop here and mirror it. Its own
+        // save follows right after and arrives as a STORAGE_KEY event.
+        followingOtherTabRef.current = true;
+        setFollowingOtherTab(true);
+        follow(localStorage.getItem(STORAGE_KEY));
+      } else if (event.key === STORAGE_KEY && followingOtherTabRef.current) {
+        // The owner ignores other tabs' saves: a late tick from the tab it
+        // just took over from must not pause it again.
+        follow(event.newValue);
+      }
+    }
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
   // Puzzle generation uses Math.random() and must only ever run on the
   // client — running it during server rendering of this client component
   // would produce different output on hydration and trigger a mismatch.
@@ -50,6 +110,10 @@ export function SudokuGame() {
   // same effect: whichever applies, this is the one place initial state
   // comes from after mount.
   useEffect(() => {
+    // Opening the game in a new tab counts as acting in it: this tab takes
+    // the game over, and an older tab still playing it pauses.
+    tabIdRef.current = Math.random().toString(36).slice(2);
+    claimGame(tabIdRef.current);
     const saved = loadSavedGame();
     if (saved) {
       dispatch({ type: "RESTORE", game: saved });
@@ -122,6 +186,10 @@ export function SudokuGame() {
 
     return () => {
       clearInterval(id);
+      // Stopped because another tab took the game over: its save already
+      // holds the time, and adding this tab's remainder on top of it would
+      // count the same moment twice.
+      if (followingOtherTabRef.current) return;
       const now = Date.now();
       const deltaMs = now - lastFlushAt;
       if (deltaMs > 0) dispatch({ type: "TICK", deltaMs });
@@ -145,6 +213,9 @@ export function SudokuGame() {
   // where the player left off, instead of losing progress.
   useEffect(() => {
     if (!state.values || !state.givensMask || !state.notes || !state.solution) return;
+    // A follower only mirrors the other tab's save; writing its paused copy
+    // back would pause the tab the player is actually using.
+    if (followingOtherTabRef.current) return;
     saveGame({
       difficulty: state.difficulty,
       solution: state.solution,
@@ -161,7 +232,7 @@ export function SudokuGame() {
   function startNewGame({ difficulty, size: nextSize }: NewGameOptions = {}) {
     const nextDifficulty = difficulty ?? state.difficulty;
     const gridSize = nextSize ?? size;
-    dispatch({
+    act({
       type: "NEW_GAME",
       difficulty: nextDifficulty,
       generated: generatePuzzle(nextDifficulty, gridSize),
@@ -198,13 +269,13 @@ export function SudokuGame() {
     // A logical step's digit always equals the solution's (the solver is
     // sound, checked in tests/solver.test.ts), so revealing from the
     // solution places exactly the deduced digit.
-    dispatch({ type: "REVEAL_CELL", row: plan.row, col: plan.col });
+    act({ type: "REVEAL_CELL", row: plan.row, col: plan.col });
     setHint({ text: plan.text, tone: "info" });
   }
 
   function handleCellDigit(row: number, col: number, digit: number) {
     setHint(null);
-    dispatch({
+    act({
       type: "INPUT_DIGIT",
       row,
       col,
@@ -215,7 +286,7 @@ export function SudokuGame() {
 
   function handleCellClear(row: number, col: number) {
     setHint(null);
-    dispatch({ type: "CLEAR_CELL", row, col });
+    act({ type: "CLEAR_CELL", row, col });
   }
 
   if (!state.values || !state.givensMask || !state.notes || !conflicts) {
@@ -247,7 +318,7 @@ export function SudokuGame() {
         <GameActions
           ref={pauseButtonRef}
           isPaused={state.phase === "paused"}
-          onTogglePause={() => dispatch({ type: "TOGGLE_PAUSE" })}
+          onTogglePause={() => act({ type: "TOGGLE_PAUSE" })}
           pencilMode={pencilMode}
           onTogglePencil={() => setPencilMode((value) => !value)}
           pencilDisabled={state.phase === "paused"}
@@ -257,6 +328,14 @@ export function SudokuGame() {
       )}
 
       <GameStatus isWon={isWon} filledCount={filledCount} size={size} rating={rating} />
+
+      {followingOtherTab && !isWon && (
+        <PInlineNotification
+          heading="Open in another tab"
+          description="This game is being played in another tab, so it is paused here and its clock is not counted twice. Resume or make a move to continue in this tab instead."
+          state="info"
+        />
+      )}
 
       {hint && !isWon && (
         <PInlineNotification
@@ -287,7 +366,7 @@ export function SudokuGame() {
             <PButton
               type="button"
               variant="primary"
-              onClick={() => dispatch({ type: "START" })}
+              onClick={() => act({ type: "START" })}
             >
               Start
             </PButton>

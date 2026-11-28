@@ -26,6 +26,7 @@ export type GameAction =
       generated: ReturnType<typeof generatePuzzle>;
     }
   | { type: "RESTORE"; game: SavedGame }
+  | { type: "SYNC_FROM_OTHER_TAB"; game: SavedGame }
   | { type: "START" }
   | { type: "TOGGLE_PAUSE" }
   | { type: "TICK"; deltaMs: number }
@@ -77,7 +78,23 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       return state;
     }
     case "TICK":
+      // Confirming New Game mid-play resets the clock to 0 and moves to
+      // "idle", and only then does the stopped interval's cleanup flush the
+      // old game's last fraction of a second. An idle game has not started,
+      // so it has no time to count: any TICK that reaches it belongs to the
+      // previous game. Paused still accepts the flush (that is the remainder
+      // of the same game, see the pause test).
+      if (state.phase === "idle") return state;
       return { ...state, elapsedMs: state.elapsedMs + action.deltaMs };
+    case "SYNC_FROM_OTHER_TAB":
+      // Another tab of the same browser saved its game. This tab adopts it,
+      // but never as "playing": two tabs ticking one game would each add
+      // their own seconds. The player resumes here explicitly if they want
+      // this tab to take the game over.
+      return {
+        ...action.game,
+        phase: action.game.phase === "playing" ? "paused" : action.game.phase,
+      };
     case "INPUT_DIGIT": {
       if (!state.values || !state.givensMask || !state.notes) return state;
       if (state.givensMask[action.row][action.col]) return state;
