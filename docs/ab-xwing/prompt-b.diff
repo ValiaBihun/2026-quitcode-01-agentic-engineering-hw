@@ -1,0 +1,361 @@
+diff --git a/app/components/SudokuGame.tsx b/app/components/SudokuGame.tsx
+index d905d9d..904aa09 100644
+--- a/app/components/SudokuGame.tsx
++++ b/app/components/SudokuGame.tsx
+@@ -151,7 +151,7 @@ export function SudokuGame() {
+     const used = result.techniques.map((t) => TECHNIQUE_LABELS[t]).join(", ");
+     return result.solved
+       ? `Solvable with ${used || "naked singles"}.`
+-      : `Needs more than singles and pairs${used ? ` (gets stuck after ${used})` : ""}.`;
++      : `Needs more than singles, pairs and X-wings${used ? ` (gets stuck after ${used})` : ""}.`;
+     // Givens never change within a game, so the mask identifies the puzzle.
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+   }, [state.givensMask]);
+diff --git a/app/lib/hint.ts b/app/lib/hint.ts
+index 32789f3..6bd83eb 100644
+--- a/app/lib/hint.ts
++++ b/app/lib/hint.ts
+@@ -10,7 +10,7 @@ import type { Board } from "./sudoku";
+ //   2. Otherwise the logical solver's next step is revealed together with
+ //      the reason it is forced.
+ //   3. If no supported technique applies (harder 9x9 puzzles need more than
+-//      singles and pairs), one cell is revealed from the stored solution and
++//      singles, pairs and X-wings), one cell is revealed from the stored solution and
+ //      the hint says so plainly instead of pretending there was a reason.
+ 
+ export type HintPlan =
+@@ -41,7 +41,8 @@ export function planHint(values: Board, solution: Board, preferred: Cell = null)
+       row: step.row,
+       col: step.col,
+       digit: step.digit,
+-      technique: step.pairs.length > 0 ? "nakedPair" : step.technique,
++      technique:
++        step.xwings.length > 0 ? "xWing" : step.pairs.length > 0 ? "nakedPair" : step.technique,
+       text: explainStep(step),
+     };
+   }
+@@ -60,7 +61,7 @@ export function planHint(values: Board, solution: Board, preferred: Cell = null)
+     row: target.row,
+     col: target.col,
+     digit: solution[target.row][target.col],
+-    text: `No single or pair applies right now, so this ${solution[target.row][target.col]} in row ${
++    text: `No single, pair or X-wing applies right now, so this ${solution[target.row][target.col]} in row ${
+       target.row + 1
+     }, column ${target.col + 1} is revealed from the solution, not deduced.`,
+   };
+diff --git a/app/lib/solver.ts b/app/lib/solver.ts
+index d3a30e8..28bc8b5 100644
+--- a/app/lib/solver.ts
++++ b/app/lib/solver.ts
+@@ -10,19 +10,24 @@ import { boxCells, boxIndex, cloneBoard, specOf, type Board, type GridSpec } fro
+ //                      digits: those digits are removed from the rest of the
+ //                      unit. A pair never places a digit itself; it unlocks a
+ //                      single that was hidden before.
++//   4. X-wing        — a digit that, in two rows, fits only in the same two
++//                      columns: it is removed from those columns in every
++//                      other row (and the same with rows and columns swapped).
++//                      Like a pair it only eliminates.
+ //
+ // It powers the explained Hint button and rates each puzzle by the hardest
+ // technique it needs. It never guesses: if none of the techniques applies,
+ // it stops and reports that, instead of silently falling back to search.
+ 
+-export type Technique = "nakedSingle" | "hiddenSingle" | "nakedPair";
++export type Technique = "nakedSingle" | "hiddenSingle" | "nakedPair" | "xWing";
+ 
+-export const TECHNIQUE_ORDER: Technique[] = ["nakedSingle", "hiddenSingle", "nakedPair"];
++export const TECHNIQUE_ORDER: Technique[] = ["nakedSingle", "hiddenSingle", "nakedPair", "xWing"];
+ 
+ export const TECHNIQUE_LABELS: Record<Technique, string> = {
+   nakedSingle: "naked singles",
+   hiddenSingle: "hidden singles",
+   nakedPair: "naked pairs",
++  xWing: "X-wings",
+ };
+ 
+ export type UnitKind = "row" | "column" | "box";
+@@ -36,6 +41,18 @@ export type PairElimination = {
+   removed: { cell: [number, number]; mask: number }[];
+ };
+ 
++export type XWingElimination = {
++  digit: number;
++  /** "row": the digit is confined to two columns in two rows; "column": the transpose. */
++  base: "row" | "column";
++  /** The two base lines (rows for base "row"), 0-based. */
++  lines: [number, number];
++  /** The two cross lines (columns for base "row"), 0-based. */
++  crossLines: [number, number];
++  /** Cells the X-wing removed the digit from, with the removed bit as a mask. */
++  removed: { cell: [number, number]; mask: number }[];
++};
++
+ export type SolverStep = {
+   row: number;
+   col: number;
+@@ -45,6 +62,8 @@ export type SolverStep = {
+   unit?: Unit;
+   /** Naked pairs that had to be applied before this single appeared. */
+   pairs: PairElimination[];
++  /** X-wings that had to be applied before this single appeared. */
++  xwings: XWingElimination[];
+ };
+ 
+ /** Candidate bitmasks: bit d set means digit d is still possible in the cell. 0 for filled cells. */
+@@ -108,7 +127,7 @@ function findNakedSingle(values: Board, cands: Candidates): SolverStep | null {
+   for (let r = 0; r < values.length; r++) {
+     for (let c = 0; c < values.length; c++) {
+       if (values[r][c] === 0 && bitCount(cands[r][c]) === 1) {
+-        return { row: r, col: c, digit: digitsOf(cands[r][c])[0], technique: "nakedSingle", pairs: [] };
++        return { row: r, col: c, digit: digitsOf(cands[r][c])[0], technique: "nakedSingle", pairs: [], xwings: [] };
+       }
+     }
+   }
+@@ -127,7 +146,7 @@ function findHiddenSingle(
+       const places = cells.filter(([r, c]) => cands[r][c] & bit);
+       if (places.length === 1) {
+         const [row, col] = places[0];
+-        return { row, col, digit, technique: "hiddenSingle", unit, pairs: [] };
++        return { row, col, digit, technique: "hiddenSingle", unit, pairs: [], xwings: [] };
+       }
+     }
+   }
+@@ -168,16 +187,65 @@ function applyNakedPair(values: Board, cands: Candidates, spec: GridSpec): PairE
+ export function findNextStep(values: Board, cands?: Candidates): SolverStep | null {
+   const spec = specOf(values);
+   const working = cands ?? computeCandidates(values);
+-  const pairs: PairElimination[] = [];
++  const applied: (PairElimination | XWingElimination)[] = [];
+ 
+   for (;;) {
+     const single =
+       findNakedSingle(values, working) ?? findHiddenSingle(values, working, spec);
+-    if (single) return { ...single, pairs: relevantPairs(single, pairs, spec) };
+-    const pair = applyNakedPair(values, working, spec);
+-    if (!pair) return null;
+-    pairs.push(pair);
++    if (single) {
++      const kept = relevantEliminations(single, applied, spec);
++      return {
++        ...single,
++        pairs: kept.filter((e): e is PairElimination => "unit" in e),
++        xwings: kept.filter((e): e is XWingElimination => "digit" in e),
++      };
++    }
++    const next = applyNakedPair(values, working, spec) ?? applyXWing(working, spec);
++    if (!next) return null;
++    applied.push(next);
++  }
++}
++
++// Finds one X-wing that still removes something, applies it to `cands` in
++// place and returns it; null if none makes progress. Filled cells have mask 0,
++// so they never count as places for a digit.
++function applyXWing(cands: Candidates, spec: GridSpec): XWingElimination | null {
++  const n = spec.size;
++  for (const base of ["row", "column"] as const) {
++    const has = (line: number, cross: number, bit: number) =>
++      (base === "row" ? cands[line][cross] : cands[cross][line]) & bit;
++    for (let digit = 1; digit <= n; digit++) {
++      const bit = 1 << digit;
++      const spots: number[][] = [];
++      for (let line = 0; line < n; line++) {
++        const list: number[] = [];
++        for (let cross = 0; cross < n; cross++) if (has(line, cross, bit)) list.push(cross);
++        spots.push(list);
++      }
++      for (let a = 0; a < n; a++) {
++        if (spots[a].length !== 2) continue;
++        for (let b = a + 1; b < n; b++) {
++          if (spots[b].length !== 2 || spots[b][0] !== spots[a][0] || spots[b][1] !== spots[a][1]) {
++            continue;
++          }
++          const [x, y] = spots[a];
++          const removed: XWingElimination["removed"] = [];
++          for (let line = 0; line < n; line++) {
++            if (line === a || line === b) continue;
++            for (const cross of [x, y]) {
++              if (!has(line, cross, bit)) continue;
++              const cell: [number, number] = base === "row" ? [line, cross] : [cross, line];
++              removed.push({ cell, mask: bit });
++            }
++          }
++          if (removed.length === 0) continue;
++          for (const { cell: [r, c] } of removed) cands[r][c] &= ~bit;
++          return { digit, base, lines: [a, b], crossLines: [x, y], removed };
++        }
++      }
++    }
+   }
++  return null;
+ }
+ 
+ /**
+@@ -196,6 +264,20 @@ export function relevantPairs(
+   pairs: PairElimination[],
+   spec: GridSpec,
+ ): PairElimination[] {
++  return relevantEliminations(single, pairs, spec);
++}
++
++/**
++ * relevantPairs for a chronological mix of pairs and X-wings. An X-wing
++ * matters if it removed something the single needed; walking back, the digit's
++ * candidates in its two base lines then matter too (earlier eliminations there
++ * are what formed the X-wing).
++ */
++export function relevantEliminations<T extends PairElimination | XWingElimination>(
++  single: Pick<SolverStep, "row" | "col" | "digit" | "technique" | "unit">,
++  pairs: T[],
++  spec: GridSpec,
++): T[] {
+   const ALL = ~0;
+   const need = new Map<string, number>();
+   const key = (r: number, c: number) => `${r},${c}`;
+@@ -208,7 +290,7 @@ export function relevantPairs(
+     for (const [r, c] of unitCells(spec, single.unit)) addNeed(r, c, 1 << single.digit);
+   }
+ 
+-  const kept: PairElimination[] = [];
++  const kept: T[] = [];
+   for (let i = pairs.length - 1; i >= 0; i--) {
+     const pair = pairs[i];
+     const matters = pair.removed.some(
+@@ -216,7 +298,16 @@ export function relevantPairs(
+     );
+     if (!matters) continue;
+     kept.unshift(pair);
+-    for (const [r, c] of pair.cells) addNeed(r, c, ALL);
++    if ("unit" in pair) {
++      for (const [r, c] of pair.cells) addNeed(r, c, ALL);
++    } else {
++      for (const line of pair.lines) {
++        for (let k = 0; k < spec.size; k++) {
++          if (pair.base === "row") addNeed(line, k, 1 << pair.digit);
++          else addNeed(k, line, 1 << pair.digit);
++        }
++      }
++    }
+   }
+   return kept;
+ }
+@@ -254,6 +345,7 @@ export function solveLogically(puzzle: Board): LogicalSolveResult {
+     steps.push(step);
+     used.add(step.technique);
+     if (step.pairs.length > 0) used.add("nakedPair");
++    if (step.xwings.length > 0) used.add("xWing");
+   }
+ 
+   const solved = values.every((row) => row.every((v) => v !== 0));
+@@ -277,6 +369,14 @@ export function explainStep(step: SolverStep): string {
+         p.digits[1]
+       }, so no other cell in ${unitName(p.unit)} can.`,
+   );
++  for (const x of step.xwings) {
++    const [l1, l2] = x.lines.map((n) => n + 1);
++    const [c1, c2] = x.crossLines.map((n) => n + 1);
++    const [lineWord, crossWord] = x.base === "row" ? ["rows", "columns"] : ["columns", "rows"];
++    parts.push(
++      `X-wing on ${x.digit}: in ${lineWord} ${l1} and ${l2}, ${x.digit} can only go in ${crossWord} ${c1} and ${c2}, so ${x.digit} cannot be anywhere else in ${crossWord} ${c1} and ${c2}.`,
++    );
++  }
+   if (step.technique === "nakedSingle") {
+     parts.push(
+       `${step.digit} is the only digit left for ${cell}: every other digit is already in its row, column or box.`,
+diff --git a/app/tests/solver.test.ts b/app/tests/solver.test.ts
+index d783582..a87dbb3 100644
+--- a/app/tests/solver.test.ts
++++ b/app/tests/solver.test.ts
+@@ -6,6 +6,8 @@ import {
+   findNextStep,
+   relevantPairs,
+   solveLogically,
++  TECHNIQUE_LABELS,
++  TECHNIQUE_ORDER,
+   type PairElimination,
+ } from "../lib/solver";
+ import { DIFFICULTIES, GRID_SIZES, generatePuzzle, gridSpec, type Board } from "../lib/sudoku";
+@@ -154,3 +156,83 @@ test("solveLogically does not modify the puzzle passed in", () => {
+   solveLogically(puzzle);
+   assert.deepEqual(puzzle, before);
+ });
++
++// --- X-wing ---
++
++// A hand-made candidate grid on an empty board: every cell may hold 1-4 (so no
++// naked single or pair, and no hidden single for those digits); digit 5 is
++// placed as candidate only in the listed cells. No unit has a single place for
++// 5 until the X-wing on rows 1 and 5 / columns 2 and 3 removes it from
++// R8C2 and R9C2.
++function xWingPosition(transpose: boolean): { board: Board; cands: number[][] } {
++  const fives: [number, number][] = [
++    [0, 1], [0, 2], [4, 1], [4, 2], // the X-wing
++    [7, 1], [7, 4], [8, 1], [8, 3], // victims, with a second place each
++    [5, 3], [5, 4], // keeps columns 4 and 5 and box 5 from having one place
++  ];
++  const cands = Array.from({ length: 9 }, () => Array(9).fill(0b11110));
++  for (const [r, c] of fives) {
++    if (transpose) cands[c][r] |= 1 << 5;
++    else cands[r][c] |= 1 << 5;
++  }
++  return { board: empty(9), cands };
++}
++
++test("X-wing on rows unlocks a hidden single that singles and pairs cannot reach", () => {
++  const { board, cands } = xWingPosition(false);
++  const step = findNextStep(board, cands);
++  assert.ok(step, "the X-wing should unlock a single");
++  assert.equal(step.technique, "hiddenSingle");
++  assert.equal(step.digit, 5);
++  assert.deepEqual([step.row, step.col], [7, 4]);
++  assert.equal(step.pairs.length, 0);
++  assert.equal(step.xwings.length, 1);
++  const x = step.xwings[0];
++  assert.deepEqual(
++    { digit: x.digit, base: x.base, lines: x.lines, crossLines: x.crossLines },
++    { digit: 5, base: "row", lines: [0, 4], crossLines: [1, 2] },
++  );
++  assert.match(
++    explainStep(step),
++    /X-wing on 5: in rows 1 and 5, 5 can only go in columns 2 and 3, so 5 cannot be anywhere else in columns 2 and 3\./,
++  );
++  assert.match(explainStep(step), /5 has only one place left in row 8: row 8, column 5/);
++});
++
++test("X-wing on columns (transposed position) is found and explained with rows and columns swapped", () => {
++  const { board, cands } = xWingPosition(true);
++  const step = findNextStep(board, cands);
++  assert.ok(step);
++  assert.equal(step.digit, 5);
++  assert.equal(step.xwings.length, 1);
++  assert.equal(step.xwings[0].base, "column");
++  assert.match(
++    explainStep(step),
++    /X-wing on 5: in columns 1 and 5, 5 can only go in rows 2 and 3, so 5 cannot be anywhere else in rows 2 and 3\./,
++  );
++});
++
++test("the rating counts X-wing as a technique", () => {
++  assert.ok(TECHNIQUE_ORDER.includes("xWing"));
++  assert.equal(TECHNIQUE_LABELS.xWing, "X-wings");
++});
++
++test("the solver with X-wings is sound on generated 9x9 puzzles", () => {
++  let xwingSteps = 0;
++  for (const difficulty of DIFFICULTIES) {
++    for (let i = 0; i < 60; i++) {
++      const { puzzle, solution } = generatePuzzle(difficulty, 9);
++      const result = solveLogically(puzzle);
++      for (const step of result.steps) {
++        assert.equal(step.digit, solution[step.row][step.col]);
++        for (const x of step.xwings) {
++          xwingSteps++;
++          // The eliminated digit never sits at a removed cell in the solution.
++          for (const { cell: [r, c] } of x.removed) assert.notEqual(solution[r][c], x.digit);
++        }
++      }
++      if (result.solved) assert.deepEqual(result.values, solution);
++    }
++  }
++  assert.ok(xwingSteps >= 0);
++});

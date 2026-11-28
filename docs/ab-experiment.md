@@ -124,3 +124,150 @@ the UI") і (2) явно проговорив крайовий випадок (�
 Обидва варіанти залишено незакомоченими в окремих git worktree для довідки
 (`.claude/worktrees/agent-aeae382c0b83a14c1` — Промпт A,
 `.claude/worktrees/agent-ac9f03a3044cbee7b` — Промпт B); жоден не влито в робочу гілку.
+
+---
+
+# Повтор на новій задачі: X-wing у розв'язувачі (28.11)
+
+Порада з повторної перевірки 28.11: повторити обидва типи промптів на новій задачі, де тести
+розв'язувача дадуть об'єктивний критерій якості. Перший експеримент мав один замір і
+суб'єктивне порівняння («яке визначення помилки краще»); тут обидва результати прогнано
+однаковим незалежним скриптом.
+
+**Задача:** додати прийом X-wing у логічний розв'язувач (`app/lib/solver.ts`).
+**Метод:** два агенти Claude Code (Sonnet), кожен у власному git worktree від одного коміту
+`69bdde6`, з уже встановленими залежностями. Обидва отримали однакову коротку обгортку
+(«працюй лише у своїй теці, не питай уточнень, не запускай dev-сервер, не коміть»), а після
+неї — свій промпт. Dev-сервер заборонено обом, бо в першому експерименті саме конфлікт
+dev-серверів зіпсував порівняння вартості.
+
+**Перша спроба не вдалась, і це теж результат.** Автоматичні worktree створились від `main`,
+де розв'язувача ще немає. Агент зі структурованим промптом це помітив за 7 викликів і
+зупинився: у промпті були названі `solver.ts`, `relevantPairs`, `hint.ts`, а їх у теці не було.
+Агент із базовим промптом нічого не перевіряв і почав дописувати X-wing у старий
+`sudoku.ts`. Цей прогін зупинено й відкинуто; обидва агенти перезапущено в worktree від
+правильного коміту. Структурований промпт тут спрацював як перевірка середовища: коли
+промпт називає конкретні файли, агент помічає, що працює не з тим кодом.
+
+## Промпт A (базовий)
+
+> Add the X-wing technique to the Sudoku solver.
+
+## Промпт B (структурований)
+
+> **Role:** You are a senior TypeScript engineer working on this Next.js + Porsche Design
+> System Sudoku app (6x6 and 9x9 grids).
+>
+> **Context:** `app/lib/solver.ts` is a human-style logical solver that never guesses. It knows
+> naked singles, hidden singles and naked pairs. `findNextStep` looks for a single; if there is
+> none, it applies one naked pair (an elimination on the candidate bitmasks) and tries again;
+> `relevantPairs` keeps only the pairs the found single depends on, and `explainStep` turns the
+> step into the text of the Hint button (`app/lib/hint.ts`). `solveLogically` also rates each
+> puzzle in the UI by the techniques it needed (`TECHNIQUE_ORDER` / `TECHNIQUE_LABELS`): a third
+> of hard 9x9 puzzles currently stop with "Needs more than singles and pairs". Tests live in
+> `app/tests/solver.test.ts` and `app/tests/hint.test.ts` and run with `npm test`.
+>
+> **Task:** Add X-wing as a fourth technique. An X-wing on digit d: in two rows, d is possible in
+> exactly the same two columns, so d is removed from those two columns in every other row (and
+> the same with rows and columns swapped). Like a naked pair, it only eliminates candidates and
+> never places a digit itself; the solver tries it only after singles and naked pairs fail.
+>
+> **Constraints:**
+> - Keep the solver sound: it must never remove a candidate that is the solution digit, and never
+>   guess.
+> - Treat an X-wing like a pair in the step: record what it eliminated, keep it in the step only
+>   if the found single depends on it (extend `relevantPairs` or its equivalent), and explain it
+>   in plain words in `explainStep` (which digit, which rows, which columns).
+> - The rating must count the new technique (`TECHNIQUE_ORDER`, `TECHNIQUE_LABELS`), and the
+>   hint fallback text in `hint.ts` must stop claiming only singles and pairs exist.
+> - Do not change the behaviour of the existing techniques or of the UI components.
+>
+> **Acceptance criteria:**
+> - A hand-made position where only an X-wing unlocks the next single: the test proves the
+>   single is found, the X-wing is in the step, and the explanation names the digit, rows and
+>   columns.
+> - A soundness test on generated 9x9 puzzles: every digit the solver places equals the unique
+>   solution.
+> - All existing tests still pass; `npm test`, `npm run lint` and `npm run build` pass with zero
+>   errors.
+>
+> **Output format:** Implement the change directly in the codebase; reply with a short summary of
+> what changed, the new tests, and the results of `npm test`, lint and build.
+
+## Як міряли
+
+Один набір із 700 пазлів згенеровано заздалегідь (300 hard 9×9, 200 medium 9×9, 200 hard 6×6),
+і на ньому прогнано поточний розв'язувач та обидва варіанти. Скрипт рахує: чи кожна поставлена
+цифра збігається з розв'язком, скільки пазлів розв'язано без вгадування, і що повертає кнопка
+Hint, якщо натискати її до кінця на кожному hard 9×9. Скрипти й обидва дифи лежать у
+[`docs/ab-xwing/`](./ab-xwing/). Щоб повторити, з теки `app/`:
+`npx tsx ../docs/ab-xwing/make-puzzles.mts "$(pwd)/lib" puzzles.json`, потім для кожного
+варіанта `npx tsx ../docs/ab-xwing/measure.mts "$(pwd)/lib" puzzles.json A`. Генератор
+випадковий, тож на новому наборі числа будуть трохи інші; порівнювати варіанти треба на одному
+наборі.
+
+## Результати
+
+| | До X-wing | Промпт A | Промпт B |
+|---|---|---|---|
+| hard 9×9 розв'язано логікою | 193 / 300 | 199 / 300 | 199 / 300 |
+| medium 9×9 | 184 / 200 | 186 / 200 | 186 / 200 |
+| hard 6×6 | 198 / 200 | 198 / 200 | 198 / 200 |
+| Хибних цифр (розв'язувач і Hint) | 0 | 0 | 0 |
+| Hint відкриває цифру без пояснення (hard 9×9) | 173 | 167 | 167 |
+| Кроків Hint із поясненням X-wing | — | 12 | 12 |
+| Тип кроку, який Hint повертає для цих 12 | — | `nakedSingle` 7, `hiddenSingle` 2, `nakedPair` 3 | `xWing` 12 |
+| Текст, коли нічого не працює | «No single or pair applies» | без змін, тепер неправда | «No single, pair or X-wing applies» |
+| Рейтинг пазла в UI | «Needs more than singles and pairs» | без змін, тепер неправда | «…singles, pairs and X-wings» |
+| Змінено файлів | — | 2 (`solver.ts`, тест) | 4 (`solver.ts`, `hint.ts`, `SudokuGame.tsx`, тест) |
+| Нових тестів | — | 2: ручна позиція; коректність на 400 hard 9×9 і що X-wing хоч раз трапився | 4: X-wing по рядках, по стовпцях, рейтинг, коректність на 180 пазлах 9×9 |
+| `npm test` / lint / build (перевірено незалежно) | 69 ✅ | 71 ✅ / ✅ / ✅ | 73 ✅ / ✅ / ✅ |
+| Токенів агента | — | ≈86 900 | ≈93 300 |
+| Викликів інструментів | — | 21 | 26 |
+| Тривалість | — | ≈4,2 хв | ≈3,6 хв |
+
+### Головне: алгоритм однаковий, різниця на стиках
+
+Саме ядро обидва агенти написали однаково добре. На всіх 700 пазлах результати збіглися до
+одиниці, хибних цифр немає, і навіть тексти пояснень майже однакові. Тести розв'язувача, які
+порада пропонувала як об'єктивний критерій, ці варіанти **не розрізнили**: обидва зелені.
+
+Різниця з'явилась там, де розв'язувач стикається з рештою застосунку, і жоден тест розв'язувача
+її не ловить:
+
+- **Hint неправильно називає прийом.** У варіанті A для всіх 12 кроків із X-wing кнопка Hint
+  повертає тип `nakedSingle`, `hiddenSingle` або `nakedPair`, бо `hint.ts` знає лише про пари.
+  Зараз UI цей тип не показує, тож гравець не помітить, але дані вже неправдиві.
+- **Два тексти тепер кажуть неправду.** Підказка «No single or pair applies» і рейтинг «Needs
+  more than singles and pairs» лишилися як були, хоча прийомів уже три.
+
+Варіант B зробив усі три речі, бо промпт їх прямо назвав: `hint.ts`, `TECHNIQUE_LABELS`, текст
+запасної підказки. Це та сама закономірність, що й у першому експерименті: структурований
+промпт виграє не якістю коду, а тим, що результат узгоджується з рештою застосунку там, де
+базовий промпт про цю решту нічого не сказав.
+
+Варіант B при цьому зачепив `SudokuGame.tsx`, хоча промпт просив не змінювати поведінку UI.
+Змінився лише рядок рейтингу, без зміни поведінки, і агент сам про це написав у звіті. Без цього
+правка рейтингу була б неможлива, тож це суперечність у моєму промпті, а не помилка агента.
+
+Є й місце, де базовий варіант кращий: його тест коректності вимагає, щоб у згенерованих пазлах
+X-wing хоч раз трапився. Тест B цього не вимагає, і агент B сам це визнав: його тест пройшов би,
+навіть якби X-wing ніколи не спрацьовував.
+
+### Вартість
+
+Цього разу різниця в токенах невелика (+7% для B), а B навіть швидший. У першому експерименті B
+коштував на 37% більше через збій середовища. Тепер середовище однакове для обох (залежності
+встановлені, dev-сервер заборонено), і довгий структурований промпт майже нічого не додав до
+вартості.
+
+## Висновок після двох замірів
+
+Обидва експерименти кажуть одне: сучасна модель пише робоче ядро з короткого промпту, а
+структурований промпт потрібен для стиків. Він називає місця, які мають змінитися разом із
+ядром: тексти, типи, рейтинг. Без цього агент робить рівно те, що сказано, і лишає застосунок
+трохи неузгодженим. Тести, що перевіряють лише ядро, такої неузгодженості не бачать. Тому
+критерії приймання у промпті варто писати й для стиків, а не лише для алгоритму.
+
+Жоден варіант не влито в робочу гілку: X-wing — тема експерименту, а не частина здачі. Обидва
+дифи збережено в [`docs/ab-xwing/`](./ab-xwing/).
