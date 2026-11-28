@@ -4,9 +4,11 @@ import {
   computeCandidates,
   explainStep,
   findNextStep,
+  relevantPairs,
   solveLogically,
+  type PairElimination,
 } from "../lib/solver";
-import { DIFFICULTIES, GRID_SIZES, generatePuzzle, type Board } from "../lib/sudoku";
+import { DIFFICULTIES, GRID_SIZES, generatePuzzle, gridSpec, type Board } from "../lib/sudoku";
 
 // A fixed solved 9x9 grid used to build hand-made positions.
 const SOLVED_9: Board = [
@@ -82,6 +84,38 @@ test("naked pair eliminations are recorded and explained when a single depends o
     }
   }
   assert.ok(found, "expected at least one naked-pair step in 300 hard 9x9 puzzles");
+});
+
+// --- Advice from the 28.11 re-review: the hint listed unrelated pairs ---
+
+const SPEC_9 = gridSpec(9);
+const pair = (
+  cells: [[number, number], [number, number]],
+  removed: PairElimination["removed"],
+): PairElimination => ({ unit: { kind: "row", index: cells[0][0] }, cells, digits: [1, 2], removed });
+
+test("hint keeps only the pairs the single depends on, directly or through another pair", () => {
+  // Single: naked single at R5C5.
+  const feeds = pair([[0, 0], [0, 1]], [{ cell: [4, 1], mask: 1 << 3 }]); // trims a cell of `direct`
+  const unrelated = pair([[8, 7], [8, 8]], [{ cell: [8, 0], mask: 1 << 1 }]); // far corner
+  const direct = pair([[4, 0], [4, 1]], [{ cell: [4, 4], mask: 1 << 2 }]); // trims R5C5 itself
+  const kept = relevantPairs(
+    { row: 4, col: 4, digit: 5, technique: "nakedSingle" },
+    [feeds, unrelated, direct],
+    SPEC_9,
+  );
+  assert.deepEqual(kept, [feeds, direct]);
+});
+
+test("for a hidden single only removals of its digit inside its unit count", () => {
+  const otherDigit = pair([[0, 0], [0, 1]], [{ cell: [0, 5], mask: 1 << 4 }]);
+  const sameDigit = pair([[1, 0], [2, 0]], [{ cell: [0, 0], mask: 1 << 7 }]);
+  const kept = relevantPairs(
+    { row: 0, col: 8, digit: 7, technique: "hiddenSingle", unit: { kind: "row", index: 0 } },
+    [otherDigit, sameDigit],
+    SPEC_9,
+  );
+  assert.deepEqual(kept, [sameDigit]);
 });
 
 test("the solver is sound: every deduced digit matches the unique solution", () => {

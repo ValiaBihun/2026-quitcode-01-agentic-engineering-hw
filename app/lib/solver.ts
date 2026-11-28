@@ -32,6 +32,8 @@ export type PairElimination = {
   unit: Unit;
   cells: [[number, number], [number, number]];
   digits: [number, number];
+  /** Cells this pair actually removed candidates from, with the removed digits as a bitmask. */
+  removed: { cell: [number, number]; mask: number }[];
 };
 
 export type SolverStep = {
@@ -146,9 +148,13 @@ function applyNakedPair(values: Board, cands: Candidates, spec: GridSpec): PairE
         if (cands[r2][c2] !== mask) continue;
         const others = empty.filter((_, k) => k !== i && k !== j);
         if (!others.some(([r, c]) => cands[r][c] & mask)) continue; // nothing to remove
-        for (const [r, c] of others) cands[r][c] &= ~mask;
+        const removed: PairElimination["removed"] = [];
+        for (const [r, c] of others) {
+          if (cands[r][c] & mask) removed.push({ cell: [r, c], mask: cands[r][c] & mask });
+          cands[r][c] &= ~mask;
+        }
         const [a, b] = digitsOf(mask);
-        return { unit, cells: [[r1, c1], [r2, c2]], digits: [a, b] };
+        return { unit, cells: [[r1, c1], [r2, c2]], digits: [a, b], removed };
       }
     }
   }
@@ -167,11 +173,52 @@ export function findNextStep(values: Board, cands?: Candidates): SolverStep | nu
   for (;;) {
     const single =
       findNakedSingle(values, working) ?? findHiddenSingle(values, working, spec);
-    if (single) return { ...single, pairs };
+    if (single) return { ...single, pairs: relevantPairs(single, pairs, spec) };
     const pair = applyNakedPair(values, working, spec);
     if (!pair) return null;
     pairs.push(pair);
   }
+}
+
+/**
+ * Of the pairs applied before a single appeared, the ones it depends on.
+ * The solver applies whichever pair it finds first, and some of them clear
+ * candidates on the other side of the board; listing those made the hint
+ * long without explaining anything.
+ *
+ * A pair matters if it removed a candidate the single needed gone: any digit
+ * from a naked single's cell, or the single's digit from a cell of a hidden
+ * single's unit. Walking back, a pair also matters if it trimmed a cell of a
+ * pair that matters (that is what made the later pair a pair).
+ */
+export function relevantPairs(
+  single: Pick<SolverStep, "row" | "col" | "digit" | "technique" | "unit">,
+  pairs: PairElimination[],
+  spec: GridSpec,
+): PairElimination[] {
+  const ALL = ~0;
+  const need = new Map<string, number>();
+  const key = (r: number, c: number) => `${r},${c}`;
+  const addNeed = (r: number, c: number, mask: number) =>
+    need.set(key(r, c), (need.get(key(r, c)) ?? 0) | mask);
+
+  if (single.technique === "nakedSingle" || !single.unit) {
+    addNeed(single.row, single.col, ALL);
+  } else {
+    for (const [r, c] of unitCells(spec, single.unit)) addNeed(r, c, 1 << single.digit);
+  }
+
+  const kept: PairElimination[] = [];
+  for (let i = pairs.length - 1; i >= 0; i--) {
+    const pair = pairs[i];
+    const matters = pair.removed.some(
+      ({ cell: [r, c], mask }) => ((need.get(key(r, c)) ?? 0) & mask) !== 0,
+    );
+    if (!matters) continue;
+    kept.unshift(pair);
+    for (const [r, c] of pair.cells) addNeed(r, c, ALL);
+  }
+  return kept;
 }
 
 export type LogicalSolveResult = {
